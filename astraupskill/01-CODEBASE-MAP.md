@@ -1,0 +1,17 @@
+# 01 — codebase map
+
+The request graph begins at `app/api`. A manual time entry is created by `app/api/tickets/[ticketId]/time-entries/route.ts`; a running timer starts at the sibling `start/route.ts`; stopping uses `app/api/time-entries/[entryId]/stop/route.ts`; updates and deletes use `app/api/time-entries/[entryId]/route.ts`. Each route imports the singleton Prisma client from `lib/db.ts`. The project has no trusted identity resolver in this slice, so actor ownership is intentionally outside the repair.
+
+`prisma/schema.prisma` is the durable contract. A `TimeEntry` belongs to a `Ticket`; `startTime` is required, while `endTime` and `duration` are nullable to represent a running timer. `Ticket` belongs to a `Column` and `Project`, and columns/tickets use integer positions with a project-position uniqueness constraint for columns. The seed is a demo reset script and is never a test setup.
+
+The `lib/time-entry-validation.ts` boundary accepts only explicit ISO instants with a timezone, checks calendar dates such as leap days, and rejects impossible dates. `parseSeconds` accepts zero but caps values at SQLite/Prisma’s signed Int maximum. `parseManualEntry` rejects unknown fields, enforces `endTime >= startTime`, preserves omitted versus null notes, and derives duration only when omitted. `parseStopInput`, `parseEntryPatch`, and `parseMoveInput` keep the same strict shape discipline for their respective APIs.
+
+The move route delegates to `lib/board-service.ts`, which reads the ticket, target, and candidate order inside a Prisma transaction, clamps the insertion index to the target sibling count, and writes contiguous positions. The stop route reads state for useful 404/409 semantics, then uses `updateMany` with `endTime: null` so only one winner can complete a running row. The start route validates the ticket before putting the global running check and create in one transaction. This map gives each test a precise insertion context.
+
+A reviewer can verify the map by following the imports in order: route, `lib/db`, Prisma generated model, and schema relation. The API client in `lib/api-client.ts` supplies the wire paths used by hooks, while `useTimeEntries.ts` only coordinates React Query cache invalidation. Neither client layer is an authorization boundary. This is why server tests should call the route or its pure helper and should not treat a disabled button as proof of correctness.
+
+The route’s `catch` blocks log server-side details and serialize an error response. These modified routes use safeErrorResponse: InputError returns its intended 400 diagnostic, SyntaxError maps to generic Invalid JSON with 400, and unexpected errors return a route-specific generic 500. Server logs retain diagnostics. Other API routes were not audited by this increment.
+
+## Boundary checklist
+
+For every route, ask five questions. What values came from the URL, JSON, session, or database? Which values are parsed before the first write? Which relation proves the resource belongs to the requested project or ticket? Which state transition is conditional? What does the response reveal after success or failure? Applying this checklist to manual POST finds the missing duration truthiness bug; applying it to move finds the unchecked target column; applying it to stop finds the read/update race. The same questions generalize to the reports and project routes without claiming they were changed here.
